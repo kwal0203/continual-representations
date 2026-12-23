@@ -6,6 +6,7 @@ dependencies=["torch==2.8.0","numpy","scipy","scikit-learn","pillow","pyyaml","m
 
 [project.optional-dependencies]
 dev=["pytest","ruff"]
+vision=["torchvision==0.23.0","safetensors"]
 vlm=["transformers==4.57.3","peft==0.17.1","torchvision==0.23.0","accelerate","num2words"]
 
 [project.scripts]

@@ -1,184 +1,196 @@
+import importlib.metadata as packages
 import math
 import platform
 import resource
-import shutil
 import subprocess
+import tempfile
 import time
-from importlib.metadata import version
 from pathlib import Path
 
 import yaml
 from threadpoolctl import threadpool_limits
 
+from .analysis.compare import validate_metrics
+from .checkpoints.manifest import external, native, publish, verify
 from .config import check, resolve, seed
-from .contracts import RUN_SCHEMA, Checkpoint, Sample, safe
+from .contracts import Sample, Snapshot, safe
 from .data.manifest import prepare
-from .extraction.pooling import rules
+from .extraction.runner import extract, inspect_batch, plan_for
+from .models.base import build
+from .registry import models, strategies
 from .storage import fingerprint, read, records, save, tree, write
 
 
-def estimate(c):
-    m, h, d, t = c["model"], c["capture"], c["data"], c["training"]
-    count = 1 + len(d["tasks"]) * math.ceil(t["steps_per_task"] / t["save_every_steps"])
-    rows = d["samples_per_task"]["probe_fit"] + len(d["conditions"]) * d["samples_per_task"]["eval"]
-    width = sum(
-        m.get("width", 768 if s == "vision" else 576) * len(rules(s, h)) for s in h["sites"]
+def identity(c):
+    return fingerprint({k: v for k, v in c.items() if k != "analysis"})
+
+
+def cache_hash(root):
+    return [tree(root / k) for k in ("features", "predictions")]
+
+
+def versions():
+    result = {}
+    for k in [
+        "torch",
+        "numpy",
+        "scipy",
+        "scikit-learn",
+        "pillow",
+        "pyyaml",
+        "matplotlib",
+        "peft",
+        "transformers",
+        "torchvision",
+        "safetensors",
+    ]:
+        try:
+            result[k] = packages.version(k)
+        except packages.PackageNotFoundError:
+            pass
+    return result
+
+
+def schedule(c):
+    t = c["training"]
+    return 1 + len(t["phases"]) * math.ceil(t["steps_per_task"] / t["save_every_steps"])
+
+
+def metadata(root, c):
+    m = c["model"]
+    cap = models[m["adapter"]].configure(m)
+    return dict(
+        schema_version=2,
+        run_id=safe(root.name),
+        config_hash=identity(c),
+        seed=c["seed"],
+        tasks=[t["id"] for t in c["tasks"]],
+        model=m,
+        fixture=cap.fixture,
+        scoring=cap.scoring,
+        revision=m.get("revision"),
+        hardware=platform.platform() + " " + c["device"],
+        versions=versions(),
+        python=platform.python_version(),
+        code=subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        or None,
+        data_hash=tree(root / "data"),
+        created=time.time(),
     )
-    size = rows * count * width * (4 if h["storage_dtype"] == "float32" else 2)
-    gpu = (
-        0
-        if c["device"] == "cpu"
-        else (1 if m["precision"] == "float32" else 0.5) + 2 * t["batch_size"]
-    )
-    print(f"Pooled cache {size / 2**20:.2f} MiB, rough GPU estimate {gpu} GiB", flush=True)
-    check(size <= h["max_cache_gib"] * 2**30, "cache budget exceeded")
-    return size
+
+
+def validate_training_metrics(c, rows):
+    phases = c["training"]["phases"]
+    validate_metrics(c, rows, [None] + [p["task"] for p in phases])
+
+
+def preflight(stage, config):
+    c = resolve(config)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rows = prepare(root, c)
+        snapshots = external(c)[0] if c["checkpoints"]["source"] == "external" else None
+        if snapshots:
+            validate_metrics(c, rows, [s.completed_task for s in snapshots])
+        else:
+            validate_training_metrics(c, rows)
+        if stage == "validate":
+            return
+        seed(c["seed"])
+        model = build(root, c)
+        print("Modalities", models[c["model"]["adapter"]].configure(c["model"]).modalities)
+        print("Trainable parameters", sum(p.numel() for p in model.parameters() if p.requires_grad))
+        inspect_batch(
+            root,
+            c,
+            model,
+            rows,
+            len(snapshots) if snapshots else schedule(c),
+            snapshots[0] if snapshots else None,
+        )
+
+
+def obtain(root, c, rows, meta):
+    if c["checkpoints"]["source"] == "external":
+        snapshots, description = external(c)
+        validate_metrics(c, rows, [s.completed_task for s in snapshots])
+    else:
+        validate_training_metrics(c, rows)
+        seed(c["seed"])
+        model = build(root, c)
+        plan_for(c, model, rows, schedule(c))
+        meta["trainable"] = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        strategies[c["training"]["strategy"]](root, c, model, rows)
+        snapshots, description = native(root, c)
+    publish(root, c, meta, snapshots, description)
 
 
 def execute(stage, root, config=None, resume=False, metrics=None, analysis_id="full"):
     start = time.monotonic()
+    if stage in ("validate", "inspect"):
+        return preflight(stage, config)
     path = root / "config.resolved.yaml"
     manifest = root / "run.json"
     full = stage == "run"
-    if stage == "inspect":
-        from .models.base import build
-
-        c = resolve(config)
-        estimate(c)
-        seed(c["seed"])
-        model = build(root, c)
-        print("Trainable parameters", sum(p.numel() for p in model.parameters() if p.requires_grad))
-        for k, v in model.capture_sites().items():
-            print(k, v.describe())
-        return
     if stage == "prepare" or full and not resume:
         check(config is not None, "provide --config")
         c = resolve(config)
-        size = estimate(c)
         safe(root.name)
-        root.mkdir(parents=True, exist_ok=False)
-        check(shutil.disk_usage(root).free > size, "insufficient disk")
-        write(path, lambda f: yaml.safe_dump(c, f, sort_keys=False))
-        prepare(root, c["data"], c["seed"])
-        m = c["model"]
-        fixture = m["adapter"] == "tiny"
-        rev = m.get("revision", "tiny-v1")
-        packages = ["torch", "numpy", "scipy", "scikit-learn", "pillow", "pyyaml", "matplotlib"] + (
-            [] if fixture else ["peft", "transformers", "torchvision"]
-        )
-        meta = dict(
-            schema_version=1,
-            run_id=safe(root.name),
-            fixture=fixture,
-            config_hash=fingerprint(c),
-            seed=c["seed"],
-            tasks=c["data"]["tasks"],
-            revision=rev,
-            processor_revision=rev,
-            preprocessing=dict(data=c["data"], longest_edge=None if fixture else 512),
-            hardware=platform.platform() + " " + platform.processor() + " " + c["device"],
-            dtype=m.get("precision", "float32"),
-            versions={k: version(k) for k in packages},
-            python=platform.python_version(),
-            code=subprocess.run(
-                ["git", "rev-parse", "--verify", "HEAD"], capture_output=True, text=True
-            ).stdout.strip()
-            or None,
-            data_hash=tree(root / "data"),
-            created=time.time(),
-            cache_bytes=size,
-        )
-        save(manifest, meta)
+        if root.exists():
+            raise FileExistsError(f"{root} exists, use --resume or a new path")
+        root.parent.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+            work = Path(tmp) / root.name
+            work.mkdir()
+            prepare(work, c)
+            write(work / path.name, lambda f: yaml.safe_dump(c, f, sort_keys=False))
+            save(work / manifest.name, metadata(work, c))
+            work.rename(root)
         if not full:
             return
-    c = resolve(path)
+    offline = stage in ("analyse", "report")
+    c = yaml.safe_load(path.read_text()) if offline else resolve(path)
     meta = read(manifest)
     check(
-        meta["schema_version"] == 1
-        and set(RUN_SCHEMA["required"]) <= meta.keys()
-        and meta["fixture"] is (c["model"]["adapter"] == "tiny")
-        and meta["seed"] == c["seed"]
-        and meta["tasks"] == c["data"]["tasks"]
-        and meta["config_hash"] == fingerprint(c)
-        and (config is None or resolve(config) == c),
+        meta["schema_version"] == 2 and meta["config_hash"] == identity(c),
         "incompatible run config",
     )
+    if config and resume:
+        check(identity(resolve(config)) == identity(c), "changed resume configuration")
+    source = "train" if c["checkpoints"]["source"] == "train" else "import-checkpoints"
+    if stage in ("train", "import-checkpoints"):
+        check(stage == source, f"this run requires {source}")
     out = root / "analyses" / safe(analysis_id)
-    if stage != "report":
+    if not offline:
         check(tree(root / "data") == meta["data_hash"], "sample manifest or image changed")
-        rows = [Sample(**r) for r in records(root / "data/samples.jsonl")]
-    if stage != "report" and "checkpoint_hash" in meta and (root / "checkpoints").exists():
-        check(meta["checkpoint_hash"] == tree(root / "checkpoints"), "changed checkpoints")
-    if stage == "extract" and "cache_hash" in meta:
-        check(
-            meta["cache_hash"] == [tree(root / k) for k in ("features", "predictions")],
-            "damaged cache",
-        )
-    for part in ["train", "extract"]:
-        if stage != part and not full:
-            continue
-        if part == "train" and "checkpoints" in meta:
-            continue
-        if part == "extract":
-            check("checkpoints" in meta, "train first")
-            if "cache_hash" in meta:
-                continue
-            check((root / "checkpoints").exists(), "missing checkpoints for extraction")
-        import torch
-
-        from .models.base import build
-        from .training.checkpoints import checkpoints
-
-        seed(c["seed"])
-        m = c["model"]
-        if "local_path" in m:
-            local = tree(Path(m["local_path"]))
-            check(meta.setdefault("local_hash", local) == local, "local weights changed")
+        rows = [Sample(**s) for s in records(root / "data/samples.jsonl")]
+        if "local_path" in c["model"]:
+            h = tree(Path(c["model"]["local_path"]))
+            check(meta.setdefault("local_hash", h) == h, "local weights changed")
             save(manifest, meta)
-        check(
-            all(version(k) == v for k, v in meta["versions"].items()),
-            "package versions changed since preparation",
-        )
-        model = build(root, c)
-        meta["sites"] = {k: v.describe() for k, v in model.capture_sites().items()}
-        meta["trainable"] = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        if c["device"] == "cuda":
-            meta["gpu"] = torch.cuda.get_device_name()
-        if part == "train":
-            from .training.sequential import train
-
-            train(root, c, model, rows)
-            meta["checkpoints"] = [vars(cp) for cp in checkpoints(root)]
-            meta["checkpoint_hash"] = tree(root / "checkpoints")
-            meta["identity"] = fingerprint(
-                [
-                    {k: v for k, v in c.items() if k != "analysis"},
-                    meta["data_hash"],
-                    meta["checkpoints"],
-                    meta.get("local_hash"),
-                    meta["versions"],
-                    meta["sites"],
-                ]
-            )
+        if "snapshots" in meta:
+            verify(root, c, meta)
+        elif full or stage == source:
+            obtain(root, c, rows, meta)
+            save(manifest, meta)
+            print(source, "complete", flush=True)
         else:
-            from .extraction.capture import extract
-
-            extract(root, c, model, rows, checkpoints(root), meta["identity"])
-            meta["cache_hash"] = [tree(root / k) for k in ("features", "predictions")]
-        del model
-        save(manifest, meta)
-        print(part, "complete", flush=True)
+            raise ValueError(f"run {source} first")
+        if (full or stage == "extract") and "cache_hash" not in meta:
+            seed(c["seed"])
+            extract(root, c, build(root, c), rows, meta, [Snapshot(**s) for s in meta["snapshots"]])
+            meta["cache_hash"] = cache_hash(root)
+            save(manifest, meta)
+            print("extract complete", flush=True)
+    if stage in ("extract", "analyse") or full:
+        check(meta.get("cache_hash") == cache_hash(root), "missing or damaged cache")
     if stage == "analyse" or full:
         from .analysis.compare import analyse
 
-        check(
-            meta.get("cache_hash") == [tree(root / k) for k in ("features", "predictions")],
-            "missing or damaged cache, complete extraction first",
-        )
         with threadpool_limits(1):
-            analyse(
-                root, out, c, meta, rows, [Checkpoint(**cp) for cp in meta["checkpoints"]], metrics
-            )
+            analyse(root, out, c, meta, [Snapshot(**s) for s in meta["snapshots"]], metrics)
     if stage == "report" or full:
         from .reporting.report import report
 

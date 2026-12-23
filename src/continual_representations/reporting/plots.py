@@ -8,130 +8,141 @@ from ..storage import write
 
 
 def plots(out, c, meta, tables, scope):
-    tasks = c["data"]["tasks"]
-    conditions = c["data"]["conditions"]
-    steps = [p["global_step"] for p in meta["checkpoints"]]
-    ends = [p["global_step"] for p in meta["checkpoints"] if p["phase"] == "end"]
-    last = c["capture"]["sites"][-1]
-    rule = "text_mean" if last.startswith("decoder") else "mean"
     names = []
+    snaps = meta["snapshots"]
+    ids = [s["id"] for s in snaps]
+    timed = snaps[0]["step"] is not None
+    xs = [s["step"] if timed else i for i, s in enumerate(snaps)]
+    ticks = xs if timed else ids
+    ends = {
+        i: s["phase_id"] or s["completed_task"] for i, s in enumerate(snaps) if s["completed_task"]
+    }
+    last = meta["plan"][-1]
 
-    def figure(title):
-        fig, axs = plt.subplots(1, len(tasks), figsize=(12, 4.5), layout="constrained")
-        fig.suptitle(title + "  ·  " + scope, weight="bold")
-        for ax, task in zip(axs, tasks):
-            ax.set_title(task.capitalize(), pad=20)
-            ax.set_xlabel("Optimiser step")
-            ax.set_xticks(steps)
-            for end, t in zip(ends, tasks):
-                ax.axvline(end, ls="--", color="#ac5363", lw=1)
-                ax.text(
-                    end, 1.01, t + " end", transform=ax.get_xaxis_transform(), ha="right", size=8
-                )
-        return fig, axs
+    def at_site(r):
+        return r["site"] == last["site"] and r["pooling"] == last["reducer"]
 
-    def finish(fig, name):
-        for fmt in ["png", "svg"]:
+    def panels(name, title, rows, render):
+        if not rows:
+            return
+        tasks = list(dict.fromkeys(r["task"] for r in rows))
+        cols = min(2, len(tasks))
+        n = (len(tasks) + cols - 1) // cols
+        fig, axes = plt.subplots(
+            n, cols, figsize=(6.6 * cols, 4.4 * n), squeeze=False, layout="constrained"
+        )
+        fig.suptitle(title + " · " + scope, weight="bold")
+        for j, ax in enumerate(axes.flat):
+            if j >= len(tasks):
+                ax.remove()
+                continue
+            task = tasks[j]
+            ax.set_title(task, pad=20)
+            if name != "drift":
+                ax.set_xlabel("Optimiser step" if timed else "Snapshot")
+                ax.set_xticks(xs, ticks, rotation=30 if not timed else 0)
+                for i, label in ends.items():
+                    ax.axvline(xs[i], ls="--", color="#a84355", lw=1)
+                    ax.text(
+                        xs[i],
+                        1.01,
+                        label + " end",
+                        transform=ax.get_xaxis_transform(),
+                        ha="right",
+                        size=8,
+                    )
+            render(ax, [r for r in rows if r["task"] == task])
+        for fmt in ("png", "svg"):
             write(
                 out / "figures" / f"{name}.{fmt}",
-                lambda f, fmt=fmt: fig.savefig(f, format=fmt, dpi=145),
+                lambda f: fig.savefig(f, format=fmt, dpi=145),
                 True,
             )
-        names.append(name)
         plt.close(fig)
+        names.append(name)
 
-    fig, axs = figure("Closed-set accuracy")
-    for ax, task in zip(axs, tasks):
-        for cond in conditions:
-            rows = [r for r in tables["behaviour"] if r["task"] == task and r["condition"] == cond]
-            ax.plot(steps, [float(r["accuracy_pct"]) for r in rows], ".-", label=cond)
+    def lines(ax, rows):
+        series = {}
+        for r in rows:
+            key = r.get("metric", r["condition"])
+            if key == "probe_fixed":
+                key += " @ " + r["reference_checkpoint"]
+            series.setdefault(key, {})[r["checkpoint"]] = float(
+                r.get("accuracy_pct", r.get("value")) or "nan"
+            )
+        for label, points in series.items():
+            ax.plot(xs, [points.get(k, np.nan) for k in ids], ".-", label=label)
         ax.set(ylabel="Accuracy (%)", ylim=(-2, 102))
         ax.legend(fontsize=8)
-    finish(fig, "accuracy")
-    rows = [
-        r
-        for r in tables["comparisons"]
-        if r["metric"] == "linear_cka"
-        and r["condition"] == "clean"
-        and r["reference"] != "condition"
-    ]
-    if rows:
+
+    behaviour = tables.get("behaviour", [])
+    panels("accuracy", "Closed-set accuracy", behaviour, lines)
+    probes = [r for r in tables.get("probes", []) if at_site(r) and r["condition"] == "clean"]
+    panels("probes", f"Clean probes at {last['site']} / {last['reducer']}", probes, lines)
+    for metric in ("linear_cka", "rsa"):
+        rows = [
+            r
+            for r in tables.get("comparisons", [])
+            if r["metric"] == metric and r["condition"] == "clean"
+        ]
+        if not rows:
+            continue
         ref = rows[0]["reference"]
-        fig, axs = figure("Clean linear CKA vs " + ref)
-        for ax, task in zip(axs, tasks):
-            data = {
-                (r["site"] + " " + r["pooling"], int(r["step"])): float(r["value"] or "nan")
-                for r in rows
-                if r["task"] == task and r["reference"] == ref
-            }
-            sites = list(dict.fromkeys(k[0] for k in data))
-            grid = [[data.get((s, t), np.nan) for t in steps] for s in sites]
+
+        def heat(ax, data):
+            by_site = {}
+            for r in data:
+                label = r["site"] + " " + r["pooling"]
+                if ref == "task_end":
+                    label += " vs " + r["reference_checkpoint"]
+                by_site.setdefault(label, {})[r["checkpoint"]] = float(r["value"] or "nan")
+            grid = [[points.get(k, np.nan) for k in ids] for points in by_site.values()]
             ax.set_facecolor("#ddd")
             im = ax.pcolormesh(
-                steps,
-                np.arange(len(sites)),
+                xs,
+                np.arange(len(grid)),
                 grid,
                 shading="nearest",
-                vmin=0,
+                vmin=0 if metric == "linear_cka" else -1,
                 vmax=1,
                 cmap="viridis",
             )
-            ax.set_yticks(range(len(sites)), sites, fontsize=8)
+            ax.set_yticks(range(len(grid)), list(by_site), fontsize=8)
             ax.invert_yaxis()
-        fig.colorbar(im, ax=axs, label="CKA")
-        finish(fig, "cka")
-    if tables["probes"]:
-        fig, axs = figure(f"Clean probes at {last} {rule}")
-        for ax, task in zip(axs, tasks):
-            for metric in dict.fromkeys(r["metric"] for r in tables["probes"]):
-                data = {
-                    int(r["step"]): float(r["value"] or "nan")
-                    for r in tables["probes"]
-                    if r["task"] == task
-                    and r["site"] == last
-                    and r["pooling"] == rule
-                    and r["metric"] == metric
-                    and r["condition"] == "clean"
-                }
-                ax.plot(steps, [data.get(t, np.nan) for t in steps], ".-", label=metric)
-            ax.set(ylabel="Accuracy (%)", ylim=(-2, 102))
-            ax.legend(fontsize=8)
-        finish(fig, "probes")
-    if len(conditions) > 1:
-        fig, axs = figure(f"Clean displacement and robustness at {last} {rule}")
-        for ax, task in zip(axs, tasks):
-            ax.clear()
-            ax.set(
-                title=task.capitalize(),
-                xlabel="Frobenius displacement from step 0",
-                ylabel="Clean − altered accuracy (pp)",
-            )
-            drift = [
-                float(r["displacement"])
-                for r in tables["trajectories"]
-                if r["task"] == task
-                and r["site"] == last
-                and r["pooling"] == rule
-                and r["condition"] == "clean"
-            ]
-            for cond in conditions:
-                if cond == "clean":
-                    continue
-                gaps = [
-                    float(r["gap_pp"])
-                    for r in tables["behaviour"]
-                    if r["task"] == task and r["condition"] == cond
-                ]
-                ax.plot(drift, gaps, ".-", label=cond, alpha=0.8)
-                for i, t in enumerate(steps):
-                    if t in [0, *ends]:
-                        ax.annotate(
-                            str(t),
-                            (drift[i], gaps[i]),
-                            xytext=(2, 4),
-                            textcoords="offset points",
-                            fontsize=8,
-                        )
-            ax.legend(fontsize=8)
-        finish(fig, "drift")
+            ax.figure.colorbar(im, ax=ax)
+
+        panels(
+            "cka" if metric == "linear_cka" else metric,
+            f"Clean {metric} vs {ref}",
+            [r for r in rows if r["reference"] == ref],
+            heat,
+        )
+
+    def drift(ax, rows):
+        task = rows[0]["task"]
+        d = {
+            r["checkpoint"]: float(r["displacement"])
+            for r in tables["trajectories"]
+            if at_site(r) and r["task"] == task and r["condition"] == "clean"
+        }
+        for cond in dict.fromkeys(r["condition"] for r in rows):
+            gaps = {r["checkpoint"]: float(r["gap_pp"]) for r in rows if r["condition"] == cond}
+            ax.plot([d[k] for k in ids], [gaps[k] for k in ids], ".-", label=cond)
+            for i in {0, *ends}:
+                ax.annotate(
+                    str(ticks[i]),
+                    (d[ids[i]], gaps[ids[i]]),
+                    xytext=(2, 4),
+                    textcoords="offset points",
+                    fontsize=8,
+                )
+        ax.set(xlabel="Frobenius displacement from initial", ylabel="Clean − altered accuracy (pp)")
+        ax.legend()
+
+    panels(
+        "drift",
+        f"Robustness at {last['site']} / {last['reducer']}",
+        [r for r in behaviour if r["condition"] != "clean"],
+        drift,
+    )
     return names

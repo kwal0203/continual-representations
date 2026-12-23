@@ -21,11 +21,11 @@ def behaviour(root, c, cps, task, samples):
     history = {cond: [] for cond in c["data"]["conditions"]}
     baseline = {}
     values_initial = {}
-    for cp in cps:
+    for i, cp in enumerate(cps):
         values = {}
         for cond in history:
             rows = sorted(
-                records(root / "predictions" / cp.checkpoint_id / task / (cond + ".jsonl")),
+                records(root / "predictions" / cp.id / task / (cond + ".jsonl")),
                 key=lambda r: r["sample_id"],
             )
             fields = ["sample_id", "scene_id", "task_id", "label"]
@@ -39,25 +39,25 @@ def behaviour(root, c, cps, task, samples):
             )
         for cond, (correct, margin) in values.items():
             acc = 100 * correct.mean()
-            if cp.phase == "end" and cp.task_id == task:
+            if cp.completed_task == task:
                 baseline[cond] = acc
             prior = history[cond]
             yield dict(
                 task=task,
-                checkpoint=cp.checkpoint_id,
-                step=cp.global_step,
+                checkpoint=cp.id,
+                step=cp.step,
                 condition=cond,
                 n=len(correct),
                 accuracy_pct=acc,
                 margin=margin,
-                change_pp=acc - values_initial[cond] if cp.global_step else 0,
+                change_pp=acc - values_initial[cond] if i else 0,
                 forgetting_pp=baseline.get(cond, acc) - acc if cond in baseline else None,
                 best_prior_pp=max(prior) - acc if prior else None,
                 **paired(
                     values["clean"][0], correct, c["seed"], c["analysis"]["bootstrap_replicates"]
                 ),
             )
-            if cp.phase == "end" and cond in baseline:
+            if cp.completed_task and cond in baseline:
                 prior.append(acc)
-        if not cp.global_step:
+        if not i:
             values_initial = {k: 100 * v[0].mean() for k, v in values.items()}

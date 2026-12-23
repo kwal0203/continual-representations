@@ -8,12 +8,20 @@ from ..storage import sha
 
 VOCAB = {"colour": ["red", "green", "blue"], "count": ["1", "2", "3"]}
 QUESTIONS = {
+    "shape": ["What shape are the objects?", "Which shape do you see?"],
     "colour": ["What colour are the objects?", "Which colour do you see?"],
     "count": ["How many objects are there?", "Count the objects."],
 }
 
 
 def generate(root, c, seed):
+    counts = c.get("samples_per_task", {})
+    if set(counts) != {"train", "probe_fit", "eval"} or any(
+        type(n) is not int or n < 0 for n in counts.values()
+    ):
+        raise ValueError("provide nonnegative train, probe_fit and eval counts")
+    if set(c["tasks"]) - QUESTIONS.keys():
+        raise ValueError(f"shapes tasks must be selected from {list(QUESTIONS)}")
     rng = random.Random(seed)
     n = c["image_size"]
     for split in ("train", "probe_fit", "eval"):
@@ -38,7 +46,13 @@ def generate(root, c, seed):
                 else:
                     (draw.ellipse if shape else draw.rectangle)(box, fill)
             im.save(root / path)
-            for task, label in zip(c["tasks"], [fill, str(count + 1)]):
+            labels = {
+                "colour": fill,
+                "count": str(count + 1),
+                "shape": ["square", "circle", "triangle"][shape],
+            }
+            for task in c["tasks"]:
+                label = labels[task]
                 yield Sample(
                     scene + "-" + task,
                     scene,

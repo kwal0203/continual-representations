@@ -16,9 +16,11 @@ def fit(x, labels, seed, centroid=False):
     return clf.fit(x, labels).predict
 
 
-@register("probe_fixed", "supervised", bounds=(0, 100))
-@register("probe_refit", "supervised", bounds=(0, 100))
-@register("nearest_centroid", "supervised", bounds=(0, 100))
+@register("probe_fixed", "supervised", bounds=(0, 100), units="percent", min_rows=1, boundary=True)
+@register("probe_refit", "supervised", bounds=(0, 100), units="percent", min_rows=1)
+@register(
+    "nearest_centroid", "supervised", bounds=(0, 100), units="percent", min_rows=1, centroid=True
+)
 def accuracy(x, y):
     predict, labels = y
     return 100 * np.mean(predict(x.raw) == labels)

@@ -1,0 +1,23 @@
+schema_version: 2
+seed: 17
+device: cpu
+model:
+  adapter: resnet18
+  num_classes: 3
+  preprocess: {resize: 64, normalization: imagenet}
+data:
+  source: jsonl
+  path: ../../examples/external/eval.jsonl
+  conditions: [clean]
+tasks:
+  - {id: objects, type: features_only}
+checkpoints:
+  source: external
+  manifest: ../../examples/external/snapshots.yaml
+capture:
+  - {site: layer2, reducer: spatial_mean}
+  - {site: layer4, reducer: spatial_mean}
+  - {site: avgpool, reducer: spatial_mean}
+analysis:
+  metrics: [linear_cka, rsa]
+  references: [initial]

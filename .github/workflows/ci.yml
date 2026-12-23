@@ -15,7 +15,9 @@ jobs:
       - run: uv run --offline ruff check .
       - run: uv run --offline ruff format --check .
       - run: uv run --offline pytest -m 'not integration'
-      - run: uv run --offline cr run --config configs/smoke.yaml --out runs/smoke
+      - run: uv run --offline cr run --config configs/v2/smoke.yaml --out runs/smoke
       - run: uv run --offline python scripts/verify_reload.py runs/smoke
       - run: uv run --offline cr analyse --run runs/smoke --metrics linear_cka,rsa --analysis-id geometry
       - run: uv run --offline cr report --run runs/smoke --analysis-id geometry
+      - run: uv sync --locked --extra dev --extra vision
+      - run: uv run --offline --extra vision --extra dev pytest tests/test_phase2.py

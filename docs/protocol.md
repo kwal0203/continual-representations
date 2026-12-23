@@ -4,7 +4,7 @@
 
 The smoke run permutes complete blocks of 27 colour × count × shape combinations. Truncated blocks in smaller runs can be imbalanced. Objects occupy distinct quadrants with random size and offset. Each scene supplies both questions within one split. The training, probe-fit and evaluation sets contain 108, 54 and 54 scenes each in the default fixture. Candidate order follows the resolved vocabulary. Inspect the contact sheet in condition order before interpreting results. Blur uses a one-pixel Gaussian radius on the original image. Paraphrases are fixed in `data/shapes.py`. Combined applies both changes.
 
-Optimise colour then count without replay. Draw with replacement using a NumPy stream indexed by seed and global update. The history length determines the next draw. AdamW uses gradient norm clipping at 1, optional microbatch accumulation and a fresh optimiser per task by default. Checkpoint zero precedes updates. Save every configured interval and each task end once. A checkpoint becomes valid when its JSON record is written last. Resume restores the latest complete record, trainable tensors, optimiser and random states. Interrupted extraction restarts from the saved checkpoints. Never mix snapshots across runs.
+The default smoke run optimises colour then count without replay. Other schedules use ordered tasks or explicit phase records. Draw with replacement using a NumPy stream indexed by seed and global update. The history length determines the next draw. AdamW uses gradient norm clipping at 1, optional microbatch accumulation and a fresh optimiser per task by default. Checkpoint zero precedes updates. Save every configured interval and each task end once. A checkpoint becomes valid when its JSON record is written last. Resume restores the latest complete record, trainable tensors, optimiser and random states. Interrupted extraction restarts from the saved checkpoints. Never mix snapshots across runs.
 
 The tiny CPU fixture averages visual tokens and byte embeddings, fuses them through two nonlinear blocks and trains with full-vocabulary cross entropy. Evaluation uses only valid task logits. Fusion outputs have a single pooled position. All fixture results are **pipeline validation only**.
 
@@ -26,3 +26,11 @@ Align by sorted ID after checking exact ID sets and manifest hashes. For each co
 - Successive Frobenius distances divided by elapsed updates give speed. Sum distances for path length. Divide displacement from step zero by path length for efficiency, undefined at zero length. One minus CKA is a separate dissimilarity and need not satisfy the triangle inequality.
 
 These short runs cannot support early-warning or adversarial-security claims. Future validation should hold out entire runs and task orders. CCA variants, distributional measures, representation discrepancy, attention, optimisation summaries, DMD, DSA and prediction remain follow-ups requiring explicit definitions and controls.
+
+## External and feature-only experiments
+
+An ordered reference manifest takes the place of the trainer. The two paths share activation capture. Numeric order labels positions and never substitutes for elapsed optimiser updates. Task ends exist only when explicitly supplied. Self-comparisons within one condition are excluded. The same snapshot can still be compared across conditions.
+
+Each external ResNet state uses the configured resize and normalisation. The fixture uses RGB images resized to 64 by 64 with ImageNet normalisation. Spatial mean pools over height and width, retaining channels. The two example states differ only in the final residual block. Layer 2 should be unchanged, while layer 4 and its average pool should change. Spatial mean of layer 4 and spatial mean of avgpool are equivalent here, so treat them as a consistency check.
+
+A features-only run can omit labels, questions, scoring and training data. Supervised evaluation requires probe-fit labels with coverage of the evaluation classes. Automatic selection records inapplicable metrics. Explicit incompatible selections fail. A single snapshot can yield spectra and paired distribution-shift comparisons.

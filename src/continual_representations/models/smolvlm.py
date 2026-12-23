@@ -1,15 +1,18 @@
-import torch
-from peft import LoraConfig, get_peft_model
-from transformers import AutoModelForImageTextToText, AutoProcessor
+import re
 
-from ..data.conditions import inputs
+import torch
+
+from ..contracts import Capabilities
 from .base import Batch, CaptureSpec, Trainable
 
 
 class Smol(Trainable):
     def __init__(self, root, c):
+        from peft import LoraConfig, get_peft_model
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+
         super().__init__()
-        self.root, self.data, self.device = root, c["data"], c["device"]
+        self.device = c["device"]
         m = c["model"]
         name = m.get("local_path", m["name"])
         kw = dict(revision=m["revision"], local_files_only="local_path" in m)
@@ -54,17 +57,20 @@ class Smol(Trainable):
         w = core.config.text_config.hidden_size
         return {
             "vision": CaptureSpec(
-                core.vision_model, core.config.vision_config.hidden_size, "post vision norm"
+                core.vision_model,
+                core.config.vision_config.hidden_size,
+                "post vision norm",
+                tiled=True,
             ),
-            "projector": CaptureSpec(core.connector, w, "connector output"),
+            "projector": CaptureSpec(core.connector, w, "connector output", tiled=True),
             **{
                 f"decoder.{i}": CaptureSpec(b, w, "post residual before final norm")
                 for i, b in enumerate(core.text_model.layers)
             },
         }
 
-    def prepare(self, samples, condition, include_answers=False):
-        images, qs = zip(*(inputs(self.root, s, condition, self.data) for s in samples))
+    def prepare(self, examples, answers=None):
+        images, qs = zip(*[(p.image, p.text) for p in examples])
         prompts = [
             self.proc.apply_chat_template(
                 [dict(role="user", content=[dict(type="image"), dict(type="text", text=q)])],
@@ -114,8 +120,7 @@ class Smol(Trainable):
         if not torch.equal(visual.sum(1), tiles.sum(1) * projected.size(2) * projected.size(3)):
             raise ValueError("image placeholders mismatch")
         batch = Batch(dict(x), masks)
-        if include_answers:
-            answers = [s.label for s in samples]
+        if answers is not None:
             full = encode([p + " " + a + "<end_of_utterance>\n" for p, a in zip(prompts, answers)])
             batch = self.append(batch, answers)
             for row, mask, actual in zip(
@@ -168,14 +173,37 @@ class Smol(Trainable):
     def training_loss(self, batch):
         return -self.logp(batch).mean()
 
-    def score_candidates(self, batch, candidates):
+    def score_candidates(self, batch, task):
         if getattr(batch, "projected", None) is not None:
             inputs = {k: v for k, v in batch.inputs.items() if not k.startswith("pixel_")}
             batch = Batch(dict(inputs, image_hidden_states=batch.projected), {})
         return torch.stack(
             [
                 self.logp(self.append(batch, [a] * len(batch.inputs["input_ids"])))
-                for a in candidates
+                for a in task.candidates
             ],
             1,
         )
+
+
+def configure(m):
+    if (
+        set(m)
+        - set("adapter name revision precision rank alpha train_connector local_path".split())
+        or not m.get("name")
+        or not re.fullmatch("[a-f0-9]{40}", m.get("revision", ""))
+        or m["precision"] not in ("float32", "bfloat16")
+        or min(m["rank"], m["alpha"]) <= 0
+        or type(m["train_connector"]) is not bool
+    ):
+        raise ValueError("invalid SmolVLM config or unpinned revision")
+    return Capabilities(
+        ("image", "text"),
+        "mean_answer_log_probability",
+        "lora",
+        {
+            "vision": ("mean",),
+            "projector": ("mean",),
+            "decoder.*": ("visual_mean", "text_mean", "last"),
+        },
+    )

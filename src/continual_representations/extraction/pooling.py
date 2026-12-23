@@ -10,7 +10,17 @@ def pool(x, mask, last=False):
     return x.masked_fill(~mask[:, :, None], 0).float().sum(1) / mask.sum(1, keepdim=True)
 
 
-def rules(site, h):
-    if site.startswith("decoder"):
-        return ["visual_mean", "text_mean"] + (["last"] if "last" in h["pooling"] else [])
-    return ["mean"] if site in ["vision", "projector"] else h["pooling"]
+def spatial(x, mask):
+    if x.ndim != 4:
+        raise ValueError("expected BCHW")
+    if mask is None:
+        return x.float().mean((2, 3))
+    return pool(x.flatten(2).transpose(1, 2), mask.flatten(1))
+
+
+def install_reducers(registry):
+    for name in ["mean", "text_mean", "visual_mean"]:
+        registry.register(name, pool)
+    registry.register("last", lambda x, m: pool(x, m, True))
+    registry.register("spatial_mean", spatial)
+    registry.register("identity", lambda x, m: x)

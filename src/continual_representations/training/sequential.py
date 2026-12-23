@@ -7,7 +7,11 @@ from .checkpoints import checkpoints, restore, snapshot
 
 def train(root, c, model, rows):
     t = c["training"]
-    tasks = c["data"]["tasks"]
+    from ..data.conditions import prompt
+    from ..tasks.base import definitions
+
+    tasks = definitions(c)
+    phases = t["phases"]
 
     def optimizer():
         return torch.optim.AdamW(
@@ -20,10 +24,11 @@ def train(root, c, model, rows):
     if saved:
         history = restore(root / "checkpoints" / saved[-1].checkpoint_id, model, opt)
     else:
-        snapshot(root, model, opt, history, tasks[0], 0, False)
+        snapshot(root, model, opt, history, phases[0]["task"], 0, False)
     model.train()
     steps = t["steps_per_task"]
-    for i, task in enumerate(tasks):
+    for i, phase in enumerate(phases):
+        task = phase["task"]
         samples = [r for r in rows if r.task_id == task and r.split == "train"]
         for step in range(1, steps + 1):
             g = i * steps + step
@@ -35,10 +40,10 @@ def train(root, c, model, rows):
             total = 0.0
             rng = np.random.default_rng([c["seed"], g])
             for _ in range(t["accumulation"]):
+                group = [samples[j] for j in rng.integers(len(samples), size=t["batch_size"])]
                 batch = model.prepare(
-                    [samples[j] for j in rng.integers(len(samples), size=t["batch_size"])],
-                    "clean",
-                    True,
+                    [prompt(root, s, "clean", c["data"], tasks[task]) for s in group],
+                    [s.label for s in group],
                 )
                 loss = model.training_loss(batch) / t["accumulation"]
                 if not torch.isfinite(loss):

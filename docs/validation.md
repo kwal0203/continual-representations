@@ -1,60 +1,69 @@
-# Local CPU validation
+# Phase 2 CPU validation
 
-Run these commands from the repository root with unused output paths. The real model snapshot was downloaded from the public Hugging Face repository at commit `d039ab0d4b9311b617e8ffec1d06c8464364aeb3` into the ignored directory `weights/smol`. See the [README](../README.md) for the download command. No model files or run outputs belong in Git.
+The starting commit was `063f9f1`. The pre-refactor run and tests used the original checkout and the existing locked Linux environment with Python 3.12.12 and PyTorch 2.8.0+cpu. Source weights, generated examples, baseline files and run outputs stay outside version control.
 
-The main environment used the following setup and checks.
+## Baseline
 
 ```bash
-uv sync --locked --extra dev --extra vlm
 export PATH=$PWD/.venv/bin:$PATH
-uv lock --check
-ruff check .
-ruff format --check .
-HF_HUB_OFFLINE=1 pytest -q -m 'not integration'
-HF_HUB_OFFLINE=1 pytest -q -m integration
+pytest -q -m 'not integration'
+cr run --config configs/smoke.yaml --out /tmp/cr-p2-baseline
 ```
 
-The first fixture was also exercised as separate prepare, train, extract, analyse and report processes under `runs/check`. The reproducibility checks use the following commands.
+The baseline passed 19 offline tests. Its resolved configuration, samples, saved weights, hashes and tables remain under the temporary directory. The independently saved schema 1 real-weight reference is `runs/real`. Schema 2 intentionally drops comparisons of a checkpoint against itself in the same condition. The regression script removes these redundant rows, ignores run identifiers and new units metadata, and normalises the case of the model display name.
+
+## Current commands
+
+Use fresh output paths for new experiments. The following commands show the paths used locally, including the two-stage progression from external extraction to offline reanalysis.
 
 ```bash
-cr run --config configs/smoke.yaml --out runs/smoke
-cr run --config configs/smoke.yaml --out runs/repeat
-cr analyse --run runs/smoke --metrics linear_cka,rsa --analysis-id geometry
-cr report --run runs/smoke --analysis-id geometry
-python scripts/verify_repeat.py runs/smoke runs/repeat
-python scripts/verify_reload.py runs/smoke
+uv sync --locked --offline --all-extras
+export PATH=$PWD/.venv/bin:$PATH
+python scripts/make_phase2_fixtures.py
+cr list
+cr validate --config configs/v2/tiny-three-tasks.yaml
+cr inspect --config configs/v2/resnet-external.yaml
+cr run --config configs/v2/smoke.yaml --out runs/p2/smoke
+cr run --config configs/v2/tiny-three-tasks.yaml --out runs/p2/three
+cr run --config configs/v2/resnet-external.yaml --out runs/p2/external
+python scripts/verify_repeat.py /tmp/cr-p2-baseline runs/p2/smoke
+python scripts/verify_reload.py runs/p2/smoke
 ```
 
-The second environment verifies that the optional VLM packages are unnecessary for the fixture. Use a shell with uv available. The offline sync assumes the dependencies are already cached.
+[Staged import commands](external_checkpoints.md) were also exercised under `runs/p2/staged`. The original external input directory was temporarily moved out of reach during the following offline test. A separate environment omitted both optional model extras.
 
 ```bash
 export UV_PROJECT_ENVIRONMENT=/tmp/cr-fixture-only
 uv sync --locked --offline --extra dev
-uv run --offline pytest -q -m 'not integration'
-uv run --offline cr run --config configs/smoke.yaml --out runs/verified
-uv run --offline python scripts/verify_repeat.py runs/smoke runs/verified
+uv run --offline cr analyse --run runs/p2/external --metrics linear_cka,rsa,stable_rank --analysis-id extra
+uv run --offline cr report --run runs/p2/external --analysis-id extra
 unset UV_PROJECT_ENVIRONMENT
 ```
 
-The real-weight run used separate stages. A fresh process then reloaded all checkpoints to compare every capture and candidate score for the first clean colour example. The original extraction recomputed image embeddings during scoring. The final adapter reuses the detached visual embeddings within that batch. The reload check compares this implementation with the original saved results.
+The real model used the pinned local snapshot described in the README.
 
 ```bash
-HF_HUB_OFFLINE=1 cr inspect --config configs/smolvlm-cpu.yaml
-cr prepare --config configs/smolvlm-cpu.yaml --out runs/real
-cr train --run runs/real
-cr extract --run runs/real
-HF_HUB_OFFLINE=1 python scripts/verify_reload.py runs/real
 export HF_HUB_OFFLINE=1
-cr analyse --run runs/real
-cr report --run runs/real
+cr prepare --config configs/v2/smolvlm-cpu.yaml --out runs/p2real
+cr train --run runs/p2real
+cr extract --run runs/p2real
+cr analyse --run runs/p2real
+cr report --run runs/p2real
+python scripts/verify_repeat.py runs/real runs/p2real
+pytest -q
+ruff check .
+ruff format --check .
+uv lock --check
 ```
 
-The fixture comparison requires identical feature and prediction hashes and identical CSV fields except the run ID. It checks 12,096 data rows across five tables. Timings in `run.json` measure elapsed pipeline seconds per invocation and Linux process peak resident memory in KiB. They exclude Python startup and environment installation. They are machine-specific and concurrent workloads affect timings.
+## Observations
 
-The CPU check does not verify CUDA execution, bfloat16, the 100-update pilot, training the connector or performance on natural images. For the smallest CUDA check after installing matching wheels, run `uv run --no-sync cr inspect --config configs/smolvlm.yaml`. This inspects loading and capture sites. Only a training run tests GPU optimisation.
+| Check | Result |
+|---|---|
+| Tiny smoke, pipeline validation only | 440 arrays, 88 prediction files and all 11,520 retained CSV records matched exactly |
+| Three tasks, pipeline validation only | Seven snapshots at 0, 5, 10, 15, 20, 25 and 30, with shape, count and colour completing at 10, 20 and 30 |
+| External ResNet | Six arrays and six distinct comparisons. Layer 2 identical, layer 4 changed. No training, optimiser or scoring |
+| Offline extra | Stable rank added without source weights. The original analysis stayed intact |
+| Real CPU SmolVLM | 198 arrays, 12 prediction files and all 3,378 retained CSV records matched. Two LoRA updates and six evaluation scenes per task |
 
-## Observed results
-
-The 19 offline tests and one real-weight integration test passed with zero skips. Ruff lint and format checks passed. The fixture ran in 6.35 seconds with 436 MiB peak RSS. The independent fixture-only environment reproduced all 12,096 result rows. Fixture results are **pipeline validation only**.
-
-The real CPU stages took 6.64 seconds for training, 519.88 for extraction, 1.10 for analysis and 1.46 for reporting, with 1.84 GiB peak RSS. All 24 comparisons of the frozen vision and connector arrays against step zero were bitwise identical across tasks, splits and conditions. All three real checkpoints reproduced the checked example's 11 captures and candidate scores. Clean colour accuracy remained 3/6 throughout. The two-step run is too small to estimate retention reliably.
+The current real run measured about 5 seconds of training and 208 seconds of extraction with peak process RSS about 1.84 GiB. Results depend on machine load. The full CPU suite passed 29 tests with no skips, including a test-only text adapter, a native snapshot reimport and the real-weight integration test. CUDA, bfloat16 execution, connector training, the full 100-update pilot and natural-image performance remain unverified. The fixtures cannot support conclusions about learned robustness.

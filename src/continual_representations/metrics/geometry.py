@@ -6,7 +6,7 @@ from scipy.stats import rankdata
 from .registry import register, require
 
 
-@register("linear_cka")
+@register("linear_cka", invariances="orthogonal transforms and isotropic scaling")
 def cka(x, y):
     d = norm(x.gram) * norm(y.gram)
     require(d > 0)
@@ -21,7 +21,12 @@ def unbiased(k, other):
     )
 
 
-@register("debiased_cka", bounds=(-1, 1))
+@register(
+    "debiased_cka",
+    bounds=(-1, 1),
+    invariances="orthogonal transforms and isotropic scaling",
+    min_rows=4,
+)
 def debiased(x, y):
     require(len(x.raw) >= 4, "need N >= 4")
     k, other = x.gram.copy(), y.gram.copy()
@@ -32,14 +37,21 @@ def debiased(x, y):
     return unbiased(k, other) / np.sqrt(a * b)
 
 
-@register("rsa", bounds=(-1, 1))
+@register(
+    "rsa", bounds=(-1, 1), invariances="orthogonal transforms and isotropic scaling", min_rows=3
+)
 def rsa(x, y):
     a, b = rankdata(x.distances), rankdata(y.distances)
     require(len(a) > 1 and np.ptp(a) > 0 and np.ptp(b) > 0, "constant distances")
     return np.corrcoef(a, b)[0, 1]
 
 
-@register("procrustes", direction="lower", bounds=(0, 2**0.5))
+@register(
+    "procrustes",
+    direction="lower",
+    bounds=(0, 2**0.5),
+    invariances="orthogonal transforms and isotropic scaling",
+)
 def residual(x, y):
     u, s = x.svd
     v, t = y.svd
@@ -49,7 +61,11 @@ def residual(x, y):
     return 0.0 if r < 1e-14 else np.sqrt(2 * r)
 
 
-@register("knn_overlap", options=("k_neighbors",))
+@register(
+    "knn_overlap",
+    options=("k_neighbors",),
+    invariances="orthogonal transforms and isotropic scaling",
+)
 def neighbors(x, y, k_neighbors):
     # Input rows are sorted by canonical ID.
     k = k_neighbors

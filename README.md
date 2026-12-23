@@ -1,83 +1,74 @@
 # Continual representations
 
-Which hidden changes accompany loss of earlier skills or increased sensitivity to visual corruption while clean accuracy appears stable?
+Compare what changes inside a model across ordered snapshots. Use your own local weights or train a sequence of tasks. Capture prompt or image features once, then run geometry, spectrum, probes and reporting offline. The time axis is the supplied snapshot order or actual optimiser steps.
 
-Train on colour then count. At every saved optimiser step, record prompt activations and closed-set predictions. Reuse the pooled matrices to compare geometry, readouts, motion and accuracy without loading model weights. Everything runs locally.
+## Compare two local image models on CPU
 
-## CPU demonstration
-
-Use Python 3.11+ and uv. Tested on Linux with Python 3.12.12 and PyTorch 2.8.0+cpu. The first sync needs a package cache or network access. The fixture needs no downloaded model, credentials or GPU.
+From the repository root, with Python 3.11+ and uv, run
 
 ```bash
-uv sync --locked --extra dev
-uv run --offline pytest -m "not integration"
-uv run --offline cr run --config configs/smoke.yaml --out runs/smoke
-uv run --offline cr analyse --run runs/smoke --metrics linear_cka,rsa --analysis-id geometry
-uv run --offline cr report --run runs/smoke --analysis-id geometry
+uv sync --locked --extra dev --extra vision
+uv run --offline --extra vision python scripts/make_phase2_fixtures.py
+uv run --offline cr list
+uv run --offline --extra vision cr inspect --config configs/v2/resnet-external.yaml
+uv run --offline --extra vision cr run --config configs/v2/resnet-external.yaml --out runs/external-demo
+uv run --offline cr analyse --run runs/external-demo --metrics linear_cka,rsa,stable_rank --analysis-id extra
+uv run --offline cr report --run runs/external-demo --analysis-id extra
 ```
 
-Open `runs/smoke/analyses/full/report.md` or `runs/smoke/analyses/geometry/report.md`. Fixture outputs are **pipeline validation only**. The tiny convolutional model trains for 20 updates and can stay near chance. On this machine the smoke run took about 6.4 seconds inside the pipeline with 436 MiB peak process RSS, 1.45 MiB of pooled values and roughly 18 MiB total on disk. Times exclude installation.
+Open `runs/external-demo/analyses/full/report.md` and `analyses/extra/report.md` inside the same run. The first analysis compares three sites on eight images. The second adds stable rank from the feature cache. The synthetic ResNet pair differs only in a late convolution. It checks extraction correctness and supplies no evidence about learning. The generator writes about 86 MiB into the ignored example directories and replaces its own fixture files on rerun.
 
-To repeat in a fresh directory and compare every table, training loss, prediction and feature file, run
+To use your own snapshots, change the manifest and data paths in [resnet-external.yaml](configs/v2/resnet-external.yaml). Follow the [snapshot guide](docs/external_checkpoints.md) for class mappings, integrity checks and staged commands.
+
+## Train a sequence
 
 ```bash
-uv run --offline cr run --config configs/smoke.yaml --out runs/repeat
-uv run --offline python scripts/verify_repeat.py runs/smoke runs/repeat
+uv run --offline cr validate --config configs/v2/tiny-three-tasks.yaml
+uv run --offline cr run --config configs/v2/tiny-three-tasks.yaml --out runs/three-demo
+uv run --offline cr run --config configs/v2/smoke.yaml --out runs/smoke-demo
+uv run --offline python scripts/verify_reload.py runs/smoke-demo
 ```
 
-Use a new output directory for every new experiment. For interrupted training or extraction, use `cr run --resume --out runs/smoke`. A completed cache is verified before reuse. Keep the resolved configuration and manifest unchanged. Use separate analysis IDs to retain alternative metric selections.
+The three-task config uses the generated JSONL. The self-contained smoke config renders its own colour and count scenes. Tiny results are **pipeline validation only**. Change the ordered tasks, candidates, data, conditions, update schedule, capture sites, reducers and metric list in YAML. See [adding a task](docs/adding_task.md) for a worked example and repeated phases.
 
-Individual stages work with the same layout.
+| Adapter | Required inputs | Evaluation | Checkpoints and training |
+|---|---|---|---|
+| Tiny | Image and text | Candidate logits or features | Local state or sequential full updates |
+| SmolVLM | Image and text | Mean answer log probability or features | Pinned base plus local adapter or sequential LoRA |
+| ResNet-18 | Image | Features or mapped class logits | Local full state, evaluation only |
 
-```bash
-cr prepare --config configs/smoke.yaml --out runs/staged
-cr train --run runs/staged
-cr extract --run runs/staged
-cr analyse --run runs/staged
-cr report --run runs/staged
-```
-
-The commands above assume an activated environment. Analysis reads run metadata, data, features and predictions. It verifies checkpoint hashes when that directory is present. Report rebuilding uses the analysis tables, run metadata and resolved configuration. Neither stage needs the base model or network.
+A new architecture needs a [Python adapter](docs/adding_model.md). A new file format, scoring convention, optimiser strategy or reducer also needs Python. The test-only text encoder shows how to register a model and dataset without editing orchestration. The [metric guide](docs/adding_metrics.md) includes the standalone array API.
 
 ## Real SmolVLM on CPU
 
-The optional adapter uses [SmolVLM-256M-Instruct](https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct/tree/d039ab0d4b9311b617e8ffec1d06c8464364aeb3). The CPU configuration reads a local snapshot under `weights/smol`. Skip the download if the files are already present. For another snapshot location, set `model.local_path` to that directory. Keep the pinned commit consistent with its contents.
+Install the optional dependencies and obtain the pinned snapshot if it is absent. The CPU config expects the snapshot at `weights/smol` relative to the repository root.
 
 ```bash
 uv sync --locked --extra dev --extra vlm
 uv run --extra vlm hf download HuggingFaceTB/SmolVLM-256M-Instruct \
   --revision d039ab0d4b9311b617e8ffec1d06c8464364aeb3 \
   --include '*.json' '*.txt' 'model.safetensors' --local-dir weights/smol
-uv run --offline --extra vlm cr inspect --config configs/smolvlm-cpu.yaml
-uv run --offline --extra dev --extra vlm pytest -m integration
-uv run --offline --extra vlm cr run --config configs/smolvlm-cpu.yaml --out runs/real
+uv run --offline --extra vlm cr inspect --config configs/v2/smolvlm-cpu.yaml
+uv run --offline --extra vlm cr run --config configs/v2/smolvlm-cpu.yaml --out runs/real-demo
 ```
 
-The real CPU check uses float32, two LoRA updates (one per task), 460,800 trainable parameters, nine probe-fit scenes and six evaluation scenes per task, clean and blurred. Allow several minutes for extraction, about 500 MiB for the snapshot and at least 2 GiB process memory plus system overhead. This checks execution on real weights. It is too small for conclusions about forgetting. The integration test uses an even smaller clean evaluation set and skips with a reason if optional packages or the local snapshot are absent.
+Allow about 500 MiB for the snapshot, several minutes of CPU time and at least 2 GiB of process memory plus system overhead. Two updates and six evaluation scenes per task exercise the pipeline. They cannot establish a reliable retention estimate. The larger [CUDA pilot](configs/v2/smolvlm.yaml) requests bfloat16 and 50 updates per task. It requires matching CUDA builds of PyTorch and torchvision. The Linux lock selects CPU wheels. Use `uv run --no-sync` in a separately prepared GPU environment to preserve accelerator builds. CUDA remains untested.
 
-## Larger pilot
+## Operating a run
 
-`configs/smolvlm.yaml` requests CUDA, bfloat16, 50 updates per task, accumulation 4, rank 8, alpha 16 and a frozen connector. It can download the pinned revision. This path has not been tested on CUDA. The Linux lock defaults to CPU wheels. On a compatible GPU host, use an environment with matching CUDA builds of torch 2.8.0 and torchvision 0.23.0. For example, with a driver supporting CUDA 12.8, after the VLM sync run
+- `cr validate` checks the schema, examples and static compatibility. `cr inspect` builds the adapter and runs one batch. Indexed selectors are checked against the loaded model. The printed estimate covers pooled values. Allow additional space for inputs, checkpoints, sidecars and tables.
+- Use a fresh output path, or `cr run --resume --out RUN` to restore the last completed optimiser step. An incomplete extraction starts again. A completed cache is hash checked. Source weights must remain available for resume.
+- `cr analyse` reads the saved config, run metadata, features and any predictions. `cr report` reads the config, metadata and selected analysis tables. Both work without original images, weights, optional model packages or network. Supply a new analysis ID when changing metrics.
+- Each report links its CSVs and applicable PNG/SVG plots. Accuracy is candidate-restricted. Probe plots compare task-end and refitted readouts. CKA and RSA heatmaps show layer geometry. Drift plots pair displacement with clean minus shifted accuracy. Snapshot IDs replace update steps when no steps were supplied. See the [protocol](docs/protocol.md) and [validation log](docs/validation.md).
 
-```bash
-uv pip install --reinstall-package torch --reinstall-package torchvision --index https://download.pytorch.org/whl/cu128 torch==2.8.0+cu128 torchvision==0.23.0+cu128
-uv run --no-sync cr inspect --config configs/smolvlm.yaml
-uv run --no-sync cr run --config configs/smolvlm.yaml --out runs/pilot
-```
+## Schema change
 
-The GPU estimate is a rough planning allowance. Check actual memory on the target machine. The cache limit applies to pooled arrays alone. Leave room for checkpoints, image files, predictions and analysis tables. If memory is tight reduce the batch or sites explicitly in a new configuration.
+Schema 2 is the only experiment format. Existing runs stay on disk unchanged. Use the earlier checkout to read schema 1 outputs or re-extract with a new configuration.
 
-## Reading results
-
-- **Accuracy** follows valid candidate choices per condition in percent. Dashed lines mark task ends. Overlapping lines represent matching scores.
-- **CKA** compares each clean layer and pooling rule with its reference. High similarity can coexist with changed coordinates. Grey cells indicate missing values.
-- **Probes** compare a fixed task-end readout with one refitted at each step, plus nearest centroids. The fixed curve starts when that task finishes.
-- **Drift** pairs raw feature displacement with the clean minus altered accuracy gap in percentage points. Points follow optimiser order. Numbers identify the starting and task-end steps.
-
-Reports omit plots whose inputs were excluded. Open the CSVs for other sites, conditions, spectral measures, references, uncertainty intervals and signed forgetting. See [protocol](docs/protocol.md) for definitions, controls and confounds and [adding metrics](docs/adding_metrics.md) for an executable example.
-
-## Local data
-
-Set `data.source` to `jsonl`, provide `data.manifest`, two ordered task names, a `vocab` mapping of tasks to distinct candidate strings, and exact counts for each split per task. Supply a fixed `paraphrases` mapping when using paraphrase or combined conditions. Each line needs `sample_id`, `scene_id`, `task_id`, `split`, `image_path` relative to the manifest, `question`, `label` and the image's hexadecimal `sha256`. Use unique sample IDs, one example per scene per task, and keep each scene in one split across tasks. Probe-fit must contain every class. Imported images are copied into the run. Inspect `data/contact_sheet.png` for semantic validity before interpreting results.
-
-See the [local validation commands](docs/validation.md) for the reload and repeat checks.
+| Previous setting | Schema 2 |
+|---|---|
+| `data.tasks`, `data.vocab` | Ordered top-level `tasks` records with explicit candidates |
+| Implicit training | `checkpoints.source` selects train or external |
+| Global pooling list | One site and reducer per capture entry |
+| Cache settings under capture | `storage.dtype`, `storage.max_cache_gib`, `storage.allow_over_budget` |
+| Working-directory paths | Paths relative to the file declaring them |

@@ -71,7 +71,7 @@ def table(p, rows):
     write(p, emit)
 
 
-def cache(root, b, identity):
+def cache(root, b, identity, provenance=None):
     p = root / b.key.path()
     if not np.isfinite(b.values).all():
         raise ValueError("nonfinite capture")
@@ -81,6 +81,7 @@ def cache(root, b, identity):
         p / "meta.json",
         dict(
             identity=identity,
+            provenance=provenance,
             key=vars(b.key),
             shape=b.values.shape,
             dtype=str(b.values.dtype),

@@ -16,7 +16,7 @@ def test_pipeline(prepared, monkeypatch):
         write(root / "features/broken", lambda f: (_ for _ in ()).throw(RuntimeError()))
     assert not (root / "features/broken").exists()
     execute("run", root, resume=True)
-    assert len(read(root / "run.json")["checkpoints"]) == 5
+    assert len(read(root / "run.json")["snapshots"]) == 5
     out = root / "analyses/full"
     for name in ["accuracy", "cka", "probes", "drift"]:
         for ext in ["png", "svg"]:
@@ -50,5 +50,5 @@ def test_resume_checks(prepared):
     with pytest.raises(FileExistsError):
         execute("run", root, root / "config.resolved.yaml")
     next((root / "checkpoints").glob("*/weights.pt")).write_bytes(b"corrupt")
-    with pytest.raises(ValueError, match="changed checkpoints"):
+    with pytest.raises(ValueError, match="checkpoint"):
         execute("run", root, resume=True)

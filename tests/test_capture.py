@@ -23,16 +23,26 @@ def test_pool():
 def test_hooks(prepared, monkeypatch):
     root, c, rows = prepared
     model = build(root, c)
-    h = c["capture"]
-    b = model.prepare(rows[:2], "clean")
+    from continual_representations.contracts import Selection
+    from continual_representations.data.conditions import prompt
+    from continual_representations.tasks.base import definitions
+
+    def prepare(group, training=False):
+        return model.prepare(
+            [prompt(root, s, "clean", c["data"], definitions(c)[s.task_id]) for s in group],
+            [s.label for s in group] if training else None,
+        )
+
+    h = [Selection(**p) for p in c["capture"]]
+    b = prepare(rows[:2])
     a = capture(model, b, h, 2)
-    z = capture(model, model.prepare([replace(rows[0], label="wrong")], "clean"), h, 1)
+    z = capture(model, prepare([replace(rows[0], label="wrong")]), h, 1)
     for k in a:
         np.testing.assert_allclose(a[k][0], z[k][0], atol=2e-6)
     with pytest.raises(ValueError):
-        capture(model, model.prepare(rows[:2], "clean", True), h, 2)
+        capture(model, prepare(rows[:2], True), h, 2)
     with pytest.raises(KeyError):
-        capture(model, b, dict(h, sites=["vision", "missing"]), 2)
+        capture(model, b, h + [Selection("missing", "mean")], 2)
     monkeypatch.setattr(model, "forward_prompt", lambda b: None)
     with pytest.raises(ValueError, match="missing"):
         capture(model, b, h, 2)

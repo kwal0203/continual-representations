@@ -14,7 +14,7 @@ from continual_representations.pipeline import execute
 @pytest.mark.integration
 def test_real(tmp_path):
     pytest.importorskip("peft")
-    c = resolve(Path("configs/smolvlm-cpu.yaml"))
+    c = resolve(Path("configs/v2/smolvlm-cpu.yaml"))
     if not Path(c["model"]["local_path"], "model.safetensors").exists():
         pytest.skip("place the pinned SmolVLM snapshot in weights/smol")
     c["data"]["conditions"] = ["clean"]
@@ -23,13 +23,19 @@ def test_real(tmp_path):
     seed(17)
     root = tmp_path / "data_test"
     root.mkdir()
-    prepare(root, c["data"], 17)
+    prepare(root, c)
     from continual_representations.contracts import Sample
     from continual_representations.storage import records
 
     samples = [Sample(**r) for r in records(root / "data/samples.jsonl")[:4:2]]
     model = build(root, c)
-    b = model.prepare(samples, "clean", True)
+    from continual_representations.contracts import Selection
+    from continual_representations.data.conditions import prompt
+    from continual_representations.tasks.base import definitions
+
+    task = definitions(c)["colour"]
+    prompts = [prompt(root, s, "clean", c["data"], task) for s in samples]
+    b = model.prepare(prompts, [s.label for s in samples])
     assert (b.labels != -100).sum() >= 2 and (b.labels[:, :-2] == -100).all()
     opt = torch.optim.AdamW(model.parameters(), lr=0.0001)
     frozen = next(model.core.vision_model.parameters())
@@ -47,11 +53,11 @@ def test_real(tmp_path):
 
     @torch.inference_mode()
     def score(model):
-        batch = model.prepare(samples, "clean")
+        batch = model.prepare(prompts)
         assert not (batch.masks["visual_mean"] & batch.masks["text_mean"]).any()
-        x = capture(model, batch, c["capture"], 2)
+        x = capture(model, batch, [Selection(**p) for p in c["capture"]], 2)
         assert (x["vision", "mean"][0] != x["vision", "mean"][1]).any()
-        return model.score_candidates(batch, ["red", "blue"])
+        return model.score_candidates(batch, task)
 
     scores = score(model)
     del opt, loss, model

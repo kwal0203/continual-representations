@@ -53,10 +53,10 @@ def test_forgetting(tmp_path):
     cps = []
     for i, num in enumerate([1, 2, 4, 1]):
         cp = SimpleNamespace(
-            checkpoint_id=str(i),
-            global_step=i,
+            id=str(i),
+            step=i,
             task_id="a" if i < 2 else "b",
-            phase="end" if i in (1, 3) else "intermediate",
+            completed_task={1: "a", 3: "b"}.get(i),
         )
         cps.append(cp)
         lines(

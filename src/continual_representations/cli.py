@@ -7,11 +7,22 @@ from .pipeline import execute
 def main():
     p = argparse.ArgumentParser(prog="cr")
     commands = p.add_subparsers(dest="stage", required=True)
-    for name in ("inspect", "prepare", "run", "train", "extract", "analyse", "report"):
+    for name in (
+        "list",
+        "validate",
+        "inspect",
+        "prepare",
+        "run",
+        "train",
+        "import-checkpoints",
+        "extract",
+        "analyse",
+        "report",
+    ):
         sub = commands.add_parser(name)
-        if name in ("prepare", "run", "inspect"):
+        if name in ("prepare", "run", "inspect", "validate"):
             sub.add_argument("--config", type=Path, required=name != "run")
-        if name != "inspect":
+        if name not in ("inspect", "validate", "list"):
             sub.add_argument(
                 "--out" if name in ("run", "prepare") else "--run",
                 dest="root",
@@ -27,6 +38,14 @@ def main():
         if name == "analyse":
             sub.add_argument("--metrics", type=lambda s: s.split(",") if s != "all" else s)
     args = p.parse_args()
+    if args.stage == "list":
+        from . import registry
+        from .metrics.registry import select
+
+        for key in ("models", "datasets", "tasks", "conditions", "reducers", "strategies"):
+            print(key, *getattr(registry, key))
+        print("metrics", *select("all"))
+        return
     try:
         execute(**vars(args))
     except Exception as e:

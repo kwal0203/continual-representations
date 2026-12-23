@@ -42,13 +42,41 @@ class Matrix:
 METRICS = {}
 
 
-def register(name, kind="pair", direction="higher", bounds=(0, 1), options=()):
+def register(
+    name,
+    kind="pair",
+    direction="higher",
+    bounds=(0, 1),
+    options=(),
+    *,
+    coordinates=False,
+    min_rows=2,
+    units="dimensionless",
+    boundary=False,
+    centroid=False,
+    invariances="none assumed",
+):
     def wrap(fn):
         if name in METRICS:
             raise ValueError(f"duplicate metric {name}")
         METRICS[name] = (
             fn,
-            dict(kind=kind, direction=direction, bounds=bounds, options=options, version=1),
+            dict(
+                kind=kind,
+                direction=direction,
+                bounds=bounds,
+                options=options,
+                version=1,
+                requires_labels=kind == "supervised",
+                requires_boundary=boundary,
+                centroid=centroid,
+                equal_width=coordinates,
+                shared_coordinates=coordinates,
+                min_rows=min_rows,
+                requires_steps=False,
+                units=units,
+                invariances=invariances,
+            ),
         )
         return fn
 
@@ -56,8 +84,6 @@ def register(name, kind="pair", direction="higher", bounds=(0, 1), options=()):
 
 
 def select(names):
-    from . import direct, geometry, probes, spectral, subspace  # noqa: F401
-
     if names == "all":
         return list(METRICS)
     if (
@@ -81,6 +107,7 @@ def evaluate(name, x, y=None, **options):
     n = len(x.raw)
     opts = {k: options[k] for k in meta["options"]}
     try:
+        require(n >= meta["min_rows"], f"need N >= {meta['min_rows']}")
         if meta["kind"] == "pair":
             require(len(y.raw) == n, "unaligned rows")
         with np.errstate(divide="raise", invalid="raise", over="raise"):

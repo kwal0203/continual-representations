@@ -16,10 +16,11 @@ class Sample:
     scene_id: str
     task_id: str
     split: str
-    image_path: str
-    question: str
-    label: str
-    sha256: str
+    image_path: str | None = None
+    question: str = ""
+    label: str | None = None
+    sha256: str | None = None
+    metadata: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,7 @@ class FeatureKey:
 
 @dataclass
 class FeatureBatch:
-    key: FeatureKey
+    key: FeatureKey | None
     ids: list[str]
     values: np.ndarray
 
@@ -64,29 +65,38 @@ class FeatureBatch:
         return self.values[[index[s] for s in ids]].astype(float)
 
 
-RUN_SCHEMA = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "properties": {
-        "schema_version": {"const": 1},
-        "run_id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"},
-        "seed": {"type": "integer", "minimum": 0},
-        "fixture": {"type": "boolean"},
-        "tasks": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
-        "versions": {"type": "object"},
-        "data_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-        "config_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-    },
-    "required": [
-        "schema_version",
-        "run_id",
-        "config_hash",
-        "fixture",
-        "versions",
-        "hardware",
-        "data_hash",
-        "seed",
-        "tasks",
-        "revision",
-    ],
-}
+@dataclass(frozen=True)
+class Prompt:
+    image: object | None
+    text: str
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    id: str
+    order: int
+    path: str
+    format: str
+    sha256: str
+    step: int | None = None
+    completed_task: str | None = None
+    phase_id: str | None = None
+
+    @property
+    def position(self) -> int:
+        return self.order if self.step is None else self.step
+
+
+@dataclass(frozen=True)
+class Selection:
+    site: str
+    reducer: str
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    modalities: tuple[str, ...]
+    scoring: str | None
+    update: str | None
+    layouts: dict[str, tuple[str, ...]]
+    fixture: bool = False

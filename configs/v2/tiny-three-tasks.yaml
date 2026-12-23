@@ -1,0 +1,26 @@
+schema_version: 2
+seed: 17
+device: cpu
+model: {adapter: tiny}
+data:
+  source: jsonl
+  path: ../../examples/three_tasks/samples.jsonl
+  conditions: [clean, blur]
+tasks:
+  - {id: shape, type: closed_set, candidates: [circle, square, triangle]}
+  - {id: count, type: closed_set, candidates: [one, two, three]}
+  - {id: colour, type: closed_set, candidates: [red, green, blue]}
+checkpoints:
+  source: train
+training:
+  strategy: sequential
+  update: full
+  steps_per_task: 10
+  batch_size: 4
+  save_every_steps: 5
+  reset_optimizer_per_task: true
+capture:
+  - {site: fusion.last, reducer: identity}
+analysis:
+  metrics: [linear_cka, rsa, probe_fixed, probe_refit]
+  references: [initial, previous, task_end]

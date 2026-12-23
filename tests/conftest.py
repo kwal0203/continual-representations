@@ -11,7 +11,7 @@ from continual_representations.storage import records
 
 @pytest.fixture
 def prepared(tmp_path):
-    c = resolve(Path("configs/smoke.yaml"))
+    c = resolve(Path("configs/v2/smoke.yaml"))
     c["training"].update(steps_per_task=2, save_every_steps=1)
     c["data"]["samples_per_task"] = dict(train=27, probe_fit=27, eval=9)
     config = tmp_path / "c.yaml"
