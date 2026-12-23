@@ -17,3 +17,5 @@ weights/
 *.safetensors
 .pytest_cache/
 .ruff_cache/
+
+/plans/
