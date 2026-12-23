@@ -1,12 +1,16 @@
 import argparse
 from pathlib import Path
 
-from .pipeline import execute
+from .pipeline import execute, modules
 
 
 def main():
     p = argparse.ArgumentParser(prog="cr")
     commands = p.add_subparsers(dest="stage", required=True)
+    listing = commands.add_parser("modules")
+    listing.add_argument("--config", type=Path, required=True)
+    listing.add_argument("--filter")
+    listing.add_argument("--dry-run", action="store_true")
     for name in (
         "list",
         "validate",
@@ -47,6 +51,8 @@ def main():
         print("metrics", *select("all"))
         return
     try:
+        if args.stage == "modules":
+            return modules(args.config, args.filter, args.dry_run)
         execute(**vars(args))
     except Exception as e:
         hint = " Try a smaller batch or fewer sites." if "memory" in str(e).lower() else ""

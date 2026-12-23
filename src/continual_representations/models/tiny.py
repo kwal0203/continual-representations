@@ -49,7 +49,17 @@ class Tiny(Trainable):
         labels = (
             torch.tensor([self.answers.index(a) for a in answers]) if answers is not None else None
         )
-        return Batch(dict(x=x, ids=ids), {}, labels)
+        # Conv stride 4 with symmetric padding, then non-overlapping 4x4 pooling.
+        side = ((n + 3) // 4) // 4
+        masks = {
+            "attention_mask": ids.ne(0),
+            "patch_tokens": torch.ones(len(ids), side**2, dtype=torch.bool),
+            "fusion_tokens": torch.ones(len(ids), 1, dtype=torch.bool),
+        }
+        return Batch(dict(x=x, ids=ids), masks, labels)
+
+    def capture_root(self):
+        return self
 
     def capture_sites(self):
         w = self.head.in_features

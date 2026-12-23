@@ -20,4 +20,4 @@ jobs:
       - run: uv run --offline cr analyse --run runs/smoke --metrics linear_cka,rsa --analysis-id geometry
       - run: uv run --offline cr report --run runs/smoke --analysis-id geometry
       - run: uv sync --locked --extra dev --extra vision
-      - run: uv run --offline --extra vision --extra dev pytest tests/test_phase2.py
+      - run: uv run --offline --extra vision --extra dev pytest tests/test_phase2.py tests/test_named_modules.py

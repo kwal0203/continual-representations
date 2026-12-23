@@ -52,6 +52,9 @@ class Smol(Trainable):
     def core(self):
         return self.net.get_base_model().model
 
+    def capture_root(self):
+        return self.core
+
     def capture_sites(self):
         core = self.core
         w = core.config.text_config.hidden_size
@@ -116,6 +119,7 @@ class Smol(Trainable):
             visual_mean=visual,
             text_mean=valid & ~special & ~visual,
             last=valid,
+            attention_mask=valid,
         )
         if not torch.equal(visual.sum(1), tiles.sum(1) * projected.size(2) * projected.size(3)):
             raise ValueError("image placeholders mismatch")

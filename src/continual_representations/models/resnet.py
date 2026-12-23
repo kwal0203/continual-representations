@@ -62,6 +62,9 @@ class ResNet(torch.nn.Module):
     def score_candidates(self, batch, task):
         return self.forward_prompt(batch)[:, list(task.indices)]
 
+    def capture_root(self):
+        return self.model
+
     def capture_sites(self):
         return {
             name: CaptureSpec(

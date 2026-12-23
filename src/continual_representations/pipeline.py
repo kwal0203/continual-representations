@@ -15,7 +15,7 @@ from .checkpoints.manifest import external, native, publish, verify
 from .config import check, resolve, seed
 from .contracts import Sample, Snapshot, safe
 from .data.manifest import prepare
-from .extraction.runner import extract, inspect_batch, plan_for
+from .extraction.runner import check_training_budget, extract, inspect_batch, representative
 from .models.base import build
 from .registry import models, strategies
 from .storage import fingerprint, read, records, save, tree, write
@@ -120,7 +120,7 @@ def obtain(root, c, rows, meta):
         validate_training_metrics(c, rows)
         seed(c["seed"])
         model = build(root, c)
-        plan_for(c, model, rows, schedule(c))
+        check_training_budget(root, c, model, rows, schedule(c))
         meta["trainable"] = sum(p.numel() for p in model.parameters() if p.requires_grad)
         strategies[c["training"]["strategy"]](root, c, model, rows)
         snapshots, description = native(root, c)
@@ -200,3 +200,30 @@ def execute(stage, root, config=None, resume=False, metrics=None, analysis_id="f
         peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
     )
     save(manifest, meta)
+
+
+def modules(config, pattern=None, dry_run=False):
+    import json
+
+    from .extraction.discovery import discover, root_of
+
+    c = resolve(config, discovery=True)
+    seed(c["seed"])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        model = build(root, c)
+        forward = None
+        if dry_run:
+            if c["checkpoints"]["source"] == "external":
+                model.load_snapshot(external(c)[0][0])
+            rows = prepare(root, c)
+            batch, _ = representative(root, c, model, rows)
+
+            def forward():
+                model.forward_prompt(batch)
+
+        entries = discover(root_of(model), pattern, forward, model)
+        if not entries:
+            print("No registered modules matched", pattern)
+        for entry in entries:
+            print(json.dumps(entry))

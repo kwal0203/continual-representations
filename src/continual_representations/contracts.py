@@ -91,6 +91,12 @@ class Snapshot:
 class Selection:
     site: str
     reducer: str
+    module: str | None = None
+    alias: str | None = None
+    output_path: tuple[int | str, ...] = ()
+    call: int | None = None
+    layout: str | None = None
+    mask: str | None = None
 
 
 @dataclass(frozen=True)

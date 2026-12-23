@@ -6,7 +6,8 @@ from ..data.conditions import prompt
 from ..registry import models
 from ..storage import cache, fingerprint, lines
 from ..tasks.base import definitions
-from .capture import capture
+from .capture import bind, capture
+from .discovery import root_of
 from .sites import selections
 
 
@@ -23,50 +24,63 @@ def groups(c, rows):
                 yield task, split, cond, group
 
 
-def plan_for(c, model, rows, count):
+def resolve_plan(c, model):
     cap = models[c["model"]["adapter"]].configure(c["model"])
     specs = model.capture_sites()
     plan = selections(c["capture"], cap.layouts, specs)
-    width = sum(specs[p.site].width for p in plan)
+    return plan, bind(root_of(model), plan, specs)
+
+
+def estimate(c, rows, count, width):
     n = sum(len(group) for *_, group in groups(c, rows))
     storage = c["storage"]
     size = n * count * width * np.dtype(storage["dtype"]).itemsize
-    print("Resolved", ", ".join(f"{p.site}/{p.reducer}" for p in plan), flush=True)
     print(f"Pooled cache {size / 2**20:.3f} MiB for {count} snapshots", flush=True)
     if size > storage["max_cache_gib"] * 2**30 and not storage["allow_over_budget"]:
         raise ValueError("cache exceeds budget, set storage.allow_over_budget explicitly")
-    return plan, size
+    return size
+
+
+def representative(root, c, model, rows):
+    task, _, cond, group = next(groups(c, rows))
+    samples = group[: c["batch_size"]]
+    batch = model.prepare([prompt(root, s, cond, c["data"], task) for s in samples])
+    return batch, len(samples)
 
 
 @torch.inference_mode()
 def inspect_batch(root, c, model, rows, count, snapshot=None):
-    plan, _ = plan_for(c, model, rows, count)
     if snapshot is not None:
         model.load_snapshot(snapshot)
-    task, _, cond, group = next(groups(c, rows))
-    samples = group[: c["batch_size"]]
-    batch = model.prepare([prompt(root, s, cond, c["data"], task) for s in samples])
-    specs = model.capture_sites()
-    for (site, rule), values in capture(model, batch, plan, len(samples)).items():
-        print(site, specs[site].axes, rule, values.shape)
+    plan, targets = resolve_plan(c, model)
+    batch, n = representative(root, c, model, rows)
+    metadata = {}
+    outputs = capture(model, batch, plan, n, metadata=metadata, targets=targets)
+    for key, info in metadata.items():
+        print(key[0], info["layout"], key[1], outputs[key].shape, info)
+    estimate(c, rows, count, sum(info["width"] for info in metadata.values()))
+
+
+def check_training_budget(root, c, model, rows, count):
+    _, targets = resolve_plan(c, model)
+    if any(t.width is None for t in targets):
+        inspect_batch(root, c, model, rows, count)
+    else:
+        estimate(c, rows, count, sum(t.width for t in targets))
 
 
 @torch.inference_mode()
 def extract(root, c, model, rows, meta, snapshots):
-    plan, size = plan_for(c, model, rows, len(snapshots))
-    specs = model.capture_sites()
-    meta["sites"] = {p.site: specs[p.site].describe() for p in plan}
-    meta["plan"] = [vars(p) for p in plan]
-    meta["cache_bytes"] = size
-    meta["identity"] = fingerprint(
-        [
-            meta[k]
-            for k in ["config_hash", "manifest_hash", "data_hash", "versions", "sites", "plan"]
-        ]
-        + [meta.get("local_hash")]
-    )
+    metadata = {}
     for snapshot in snapshots:
         model.load_snapshot(snapshot)
+        model.eval()
+        plan, targets = resolve_plan(c, model)
+        if not metadata:
+            print("Resolved", ", ".join(f"{p.site}/{p.reducer}" for p in plan), flush=True)
+            meta["plan"] = [vars(p) for p in plan]
+        elif [vars(p) for p in plan] != meta["plan"]:
+            raise ValueError("capture plan changed across snapshots")
         for task, split, cond, group in groups(c, rows):
             features = {}
             predictions = []
@@ -74,7 +88,31 @@ def extract(root, c, model, rows, meta, snapshots):
             for i in range(0, len(group), batch_size):
                 samples = group[i : i + batch_size]
                 batch = model.prepare([prompt(root, s, cond, c["data"], task) for s in samples])
-                values = capture(model, batch, plan, len(samples))
+                first = not metadata
+                values = capture(
+                    model, batch, plan, len(samples), metadata=metadata, targets=targets
+                )
+                if first:
+                    meta["cache_bytes"] = estimate(
+                        c, rows, len(snapshots), sum(info["width"] for info in metadata.values())
+                    )
+                    meta["sites"] = {}
+                    for (site, rule), info in metadata.items():
+                        meta["sites"].setdefault(site, {})[rule] = info
+                    meta["identity"] = fingerprint(
+                        [
+                            meta[k]
+                            for k in [
+                                "config_hash",
+                                "manifest_hash",
+                                "data_hash",
+                                "versions",
+                                "sites",
+                                "plan",
+                            ]
+                        ]
+                        + [meta.get("local_hash")]
+                    )
                 for key, x in values.items():
                     features.setdefault(key, []).append(x)
                 if split == "eval" and task.candidates:
@@ -95,7 +133,6 @@ def extract(root, c, model, rows, meta, snapshots):
                 transform=c["data"],
                 groups=[s.scene_id for s in group],
                 labels=[s.label for s in group],
-                site_specs=meta["sites"],
             )
             for (site, rule), xs in features.items():
                 x = np.concatenate(xs)
@@ -107,5 +144,5 @@ def extract(root, c, model, rows, meta, snapshots):
                     root / "features",
                     FeatureBatch(key, [s.sample_id for s in group], y),
                     meta["identity"],
-                    provenance,
+                    dict(provenance, capture=metadata[site, rule]),
                 )

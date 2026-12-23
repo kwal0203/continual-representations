@@ -30,8 +30,10 @@ def keys(d, required, extra=""):
     check(not missing and not unknown, f"missing {missing}, unknown {unknown}")
 
 
-def resolve(path):
+def resolve(path, *, discovery=False):
     c = yaml.safe_load(path.read_text())
+    if discovery:
+        c.setdefault("capture", [])
     keys(
         c,
         "schema_version seed device model data tasks checkpoints capture analysis",
@@ -76,7 +78,8 @@ def resolve(path):
                 )
             else:
                 check(not task.indices, "class_indices require classifier logits")
-    selections(c["capture"], cap.layouts)
+    if not discovery:
+        selections(c["capture"], cap.layouts)
     storage = c.setdefault("storage", {})
     keys(storage, "", "max_cache_gib dtype allow_over_budget")
     check(

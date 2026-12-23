@@ -1,5 +1,7 @@
 # Continual representations
 
+See [named module capture](docs/named_modules.md) to list PyTorch layers, select inner modules in YAML or capture a model already loaded in Python.
+
 Compare what changes inside a model across ordered snapshots. Use your own local weights or train a sequence of tasks. Capture prompt or image features once, then run geometry, spectrum, probes and reporting offline. The time axis is the supplied snapshot order or actual optimiser steps.
 
 ## Compare two local image models on CPU
