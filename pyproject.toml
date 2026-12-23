@@ -1,0 +1,35 @@
+[project]
+name="continual-representations"
+version="0.1.0"
+requires-python=">=3.11"
+dependencies=["torch==2.8.0","numpy","scipy","scikit-learn","pillow","pyyaml","matplotlib","threadpoolctl"]
+
+[project.optional-dependencies]
+dev=["pytest","ruff"]
+vlm=["transformers==4.57.3","peft==0.17.1","torchvision==0.23.0","accelerate","num2words"]
+
+[project.scripts]
+cr="continual_representations.cli:main"
+
+[build-system]
+requires=["uv_build>=0.9,<0.12"]
+build-backend="uv_build"
+
+[tool.pytest.ini_options]
+markers=["integration: requires real SmolVLM weights"]
+
+[tool.ruff]
+target-version="py311"
+line-length=100
+
+[tool.uv.sources]
+torch=[{index="cpu",marker="sys_platform == 'linux'"}]
+torchvision=[{index="cpu",marker="sys_platform == 'linux'"}]
+
+[[tool.uv.index]]
+name="cpu"
+url="https://download.pytorch.org/whl/cpu"
+explicit=true
+
+[tool.ruff.lint]
+select=["E4","E7","E9","F","I","UP"]

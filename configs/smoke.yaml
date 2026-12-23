@@ -1,0 +1,30 @@
+schema_version: 1
+seed: 17
+device: cpu
+model:
+  adapter: tiny
+  width: 32
+data:
+  source: shapes
+  image_size: 64
+  tasks: [colour, count]
+  samples_per_task: {train: 108, probe_fit: 54, eval: 54}
+  conditions: [clean, blur, paraphrase, combined]
+  blur_radius_px: 1.0
+training:
+  steps_per_task: 10
+  batch_size: 6
+  learning_rate: 0.001
+  save_every_steps: 2
+  reset_optimizer_per_task: true
+capture:
+  sites: [vision, projector, fusion.0, fusion.1]
+  pooling: [mean]
+  storage_dtype: float32
+  max_cache_gib: 1
+analysis:
+  metrics: all
+  references: [initial, previous, task_end]
+  k_subspace: 5
+  k_neighbors: 5
+  bootstrap_replicates: 100
